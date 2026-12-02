@@ -1,34 +1,53 @@
 #!/usr/bin/env python3
-"""監控 K-MONSTAR 搜尋結果，有新商品出現時透過 Telegram 通知。"""
+"""監控番薯市場 (번개장터) 商品價格與狀態，變動時透過 Telegram 通知。"""
 import os
+import re
 from pathlib import Path
 
 import requests
-from playwright.sync_api import sync_playwright
+from bs4 import BeautifulSoup
 
-URL = "https://www.kmonstar.com.tw/search?q=solar+2027+sign"
+URL = "https://m.bunjang.co.kr/products/385014281"
 STATE_FILE = Path("last_content.txt")
+HEADERS = {
+    "User-Agent": (
+        "Mozilla/5.0 (Linux; Android 14; Pixel 8) AppleWebKit/537.36 "
+        "(KHTML, like Gecko) Chrome/124.0 Mobile Safari/537.36"
+    ),
+    "Accept-Language": "ko-KR,ko;q=0.9",
+}
 
 
-def fetch_products() -> dict:
-    """回傳 {商品連結: 商品名稱}"""
-    with sync_playwright() as p:
-        browser = p.chromium.launch()
-        page = browser.new_page()
-        page.goto(URL, wait_until="domcontentloaded", timeout=60000)
-        page.wait_for_timeout(8000)
-        items = page.eval_on_selector_all(
-            "a[href*='/products/']",
-            "els => els.map(e => [e.href, (e.innerText || e.title || '').trim()])",
+def fetch_state() -> dict:
+    r = requests.get(URL, headers=HEADERS, timeout=30)
+    if r.status_code in (404, 410):
+        return {"狀態": "已下架或無法存取", "價格": "-"}
+    r.raise_for_status()
+
+    soup = BeautifulSoup(r.text, "html.parser")
+
+    def meta(prop: str) -> str:
+        tag = soup.find("meta", attrs={"property": prop}) or soup.find(
+            "meta", attrs={"name": prop}
         )
-        browser.close()
+        return tag["content"].strip() if tag and tag.get("content") else ""
 
-    products = {}
-    for href, text in items:
-        href = href.split("?")[0].split("#")[0]
-        if href not in products or (text and not products[href]):
-            products[href] = " ".join(text.split())
-    return products
+    price = meta("product:price:amount")
+    if not price:
+        m = re.search(r"가격:\s*([\d,]+)원", meta("og:description"))
+        price = m.group(1).replace(",", "") if m else ""
+
+    title = soup.title.get_text(strip=True) if soup.title else ""
+    availability = meta("product:availability") or "unknown"
+
+    if not price:
+        raise RuntimeError("抓不到價格 (頁面可能被擋或結構改變)")
+
+    return {
+        "商品": title.split("|")[0].strip(),
+        "價格": f"{int(price):,} 韓元",
+        "狀態": availability,
+    }
 
 
 def notify(text: str) -> None:
@@ -42,32 +61,32 @@ def notify(text: str) -> None:
         )
 
 
+def to_text(state: dict) -> str:
+    return "\n".join(f"{k}: {v}" for k, v in state.items())
+
+
 def main() -> None:
-    products = fetch_products()
-    print("目前搜尋到商品數量:", len(products))
-    for href, name in products.items():
-        print("-", name or "(無名稱)", href)
+    state = fetch_state()
+    new_text = to_text(state)
+    print(new_text)
 
-    old = None
-    if STATE_FILE.exists():
-        old = set(STATE_FILE.read_text(encoding="utf-8").split())
+    old_text = STATE_FILE.read_text(encoding="utf-8") if STATE_FILE.exists() else None
 
-    if old is None:
+    if old_text is None:
         print("首次記錄完成")
+    elif old_text != new_text:
+        notify(
+            "番薯市場商品有變動！\n"
+            + URL
+            + "\n\n【舊】\n"
+            + old_text
+            + "\n\n【新】\n"
+            + new_text
+        )
     else:
-        new_links = [h for h in products if h not in old]
-        if new_links:
-            lines = [f"{products[h] or '(無名稱)'}\n{h}" for h in new_links[:15]]
-            notify(
-                "K-MONSTAR 搜尋出現新商品！\n"
-                + URL
-                + "\n\n"
-                + "\n\n".join(lines)
-            )
-        else:
-            print("無新商品")
+        print("無變動")
 
-    STATE_FILE.write_text("\n".join(products.keys()), encoding="utf-8")
+    STATE_FILE.write_text(new_text, encoding="utf-8")
 
 
 if __name__ == "__main__":
