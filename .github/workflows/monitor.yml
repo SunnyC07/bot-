@@ -11,6 +11,7 @@ permissions:
 jobs:
   check:
     runs-on: ubuntu-latest
+    timeout-minutes: 5
     steps:
       - uses: actions/checkout@v4
 
@@ -19,9 +20,7 @@ jobs:
           python-version: "3.12"
 
       - name: Install
-        run: |
-          pip install requests beautifulsoup4 playwright
-          playwright install --with-deps chromium
+        run: pip install requests beautifulsoup4
 
       - name: Check page
         env:
